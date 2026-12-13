@@ -1,0 +1,50 @@
+# =====================================================================
+# project.toml — configuration for pipeline.py and conanfile.py
+# =====================================================================
+
+[package]                            # used for Conan releases and printed on the cover
+name    = "my-report"                # Conan package name: lowercase, digits, - _ .
+version = "0.1.0"                    # set by: python pipeline.py release X.Y.Z
+
+[document]
+title       = "Report Title"
+subtitle    = "Subtitle of the report"
+author      = "Dr. Hrishik Mishra"
+date        = "auto"                 # "auto" = build date, or any text, e.g. "March 2027"
+output_name = "Report"               # -> output/Report.pdf and output/Report_final.pdf
+engine      = "latex"                # "latex" = latex -> dvips -> ps2pdf (classic DVI route); or "pdflatex"
+cover_notes = []                     # optional small lines at the foot of the cover page
+
+[paths]
+content = "content"                  # root of the Markdown sources (images are relative to this)
+tex     = "tex"                      # generated + hand-editable LaTeX
+output  = "output"                   # finished PDFs
+
+[bibliography]
+file     = "references.bib"          # BibTeX database, relative to the content root
+style    = "unsrtnat"                # natbib style: unsrtnat (order of citation), plainnat (alphabetical), abbrvnat
+title    = "References"              # heading of the bibliography chapter
+cite_all = false                     # true = list every entry, cited or not (\nocite{*})
+
+[figures]
+folder   = "figures"                 # where add-figure copies images (inside the content root)
+inkscape = ""                        # path to inkscape(.com); empty = search PATH and default install folders
+dpi      = 300                       # print size of raster images without DPI metadata
+
+# ---------------------------------------------------------------------
+# Parts, in document order. Each part lists Markdown files (globs allowed,
+# expanded in alphabetical order).
+#   appendix = true   -> part goes after \appendix (chapters lettered A, B, ...)
+#                        the bibliography is placed just before the first appendix
+#   title    = "..."  -> adds a chapter with this title; the files' own
+#                        headings are shifted down one level (H1 -> section)
+#   demote   = N      -> override the heading shift explicitly
+# Without a title, each file's "# H1" becomes a chapter.
+# ---------------------------------------------------------------------
+
+[[parts]]
+files = ["*.md"]
+
+[[parts]]
+appendix = true
+files    = ["appendix/*.md"]

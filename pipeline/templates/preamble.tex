@@ -1,0 +1,83 @@
+% =====================================================================
+% preamble.tex — document style. Copied to tex/preamble.tex on first run
+% and never overwritten afterwards: edit tex/preamble.tex freely.
+%
+% Standard LaTeX report look: report class defaults, Computer Modern roman
+% (Latin Modern outlines), numbered chapters/sections, plain page numbers.
+% Engine: classic LaTeX (latex -> DVI -> dvips -> ps2pdf); also works with pdflatex.
+% =====================================================================
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{textcomp}
+\usepackage{amsmath,amssymb}
+\usepackage{newunicodechar}
+\usepackage{graphicx}
+\usepackage{array,calc,longtable,booktabs}
+\usepackage{comment}
+\usepackage{etoolbox}
+\usepackage{framed}
+\usepackage[numbers,square,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{bookmark}
+\usepackage{xurl}
+\usepackage{iftex}
+\ifpdf\else\usepackage[hyphenbreaks]{breakurl}\fi   % dvips cannot break hyperlinked URLs; breakurl fixes that
+\usepackage[export]{adjustbox}
+
+% ---------- Unicode characters not covered by T1 + inputenc (add more as needed)
+\newunicodechar{→}{\ensuremath{\rightarrow}}
+\newunicodechar{←}{\ensuremath{\leftarrow}}
+\newunicodechar{↔}{\ensuremath{\leftrightarrow}}
+\newunicodechar{⇄}{\ensuremath{\rightleftarrows}}
+\newunicodechar{≤}{\ensuremath{\leq}}
+\newunicodechar{≥}{\ensuremath{\geq}}
+\newunicodechar{≈}{\ensuremath{\approx}}
+\newunicodechar{≠}{\ensuremath{\neq}}
+\newunicodechar{∞}{\ensuremath{\infty}}
+\newunicodechar{✓}{\ensuremath{\checkmark}}
+\newunicodechar{Δ}{\ensuremath{\Delta}}
+\newunicodechar{Ω}{\ensuremath{\Omega}}
+\newunicodechar{α}{\ensuremath{\alpha}}
+\newunicodechar{β}{\ensuremath{\beta}}
+\newunicodechar{γ}{\ensuremath{\gamma}}
+\newunicodechar{δ}{\ensuremath{\delta}}
+\newunicodechar{μ}{\ensuremath{\mu}}
+\newunicodechar{π}{\ensuremath{\pi}}
+\newunicodechar{σ}{\ensuremath{\sigma}}
+\newunicodechar{ω}{\ensuremath{\omega}}
+
+% ---------- figures
+% \graphicspath (set in main.tex) = content root + tex/eps/. dvips only reads EPS, so
+% pipeline.py writes EPS copies of PNG/JPG images to tex/eps/ before each latex run.
+\setkeys{Gin}{keepaspectratio}
+\makeatletter\def\fps@figure{htbp}\makeatother
+\providecommand{\pandocbounded}[1]{\adjustbox{max width=\linewidth}{#1}}
+\providecommand{\passthrough}[1]{#1}
+
+% ---------- lists and tables (pandoc helpers)
+\providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\AtBeginEnvironment{longtable}{\sloppy}   % narrow cells: break long words/addresses instead of overflowing
+\setlength{\LTpre}{\bigskipamount}\setlength{\LTpost}{\bigskipamount}
+
+% ---------- contents: chapters and sections only (report default is 2 = subsections too)
+\setcounter{tocdepth}{1}
+
+% ---------- bibliography (BibTeX + natbib): numbered [1] citations, list as an unnumbered
+% chapter with a contents entry. Style and title are set in project.toml [bibliography].
+\renewcommand{\bibsection}{\chapter*{\bibname}\addcontentsline{toc}{chapter}{\bibname}}
+\renewcommand{\bibfont}{\small\raggedright}   % long URLs break cleanly
+\pdfstringdefDisableCommands{\def\citep#1{}\def\citet#1{}\def\cite#1{}}
+
+% ---------- source tags [S1]
+\DeclareRobustCommand{\src}[1]{\textsuperscript{[#1]}}
+\pdfstringdefDisableCommands{\renewcommand{\src}[1]{}}
+
+% ---------- TODO notes: framed in drafts, removed in final builds
+\ifdefined\finalmode
+  \excludecomment{todobox}
+\else
+  \newenvironment{todobox}{\begin{framed}\small}{\end{framed}}
+\fi
+% inline TODO marker (in tables/lists); stays visible in final builds as a warning
+\newcommand{\TODO}{\fbox{\textbf{TODO:}}}

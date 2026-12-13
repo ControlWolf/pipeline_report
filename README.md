@@ -1,0 +1,182 @@
+# Report pipeline template: Markdown ⇄ LaTeX → PDF (classic LaTeX)
+
+A reusable setup for writing reports in Markdown, fine-tuning them in LaTeX, and publishing versioned PDF releases, with the Markdown kept as the version-controlled source.
+
+The output is a standard LaTeX `report`:
+- Computer Modern roman type and a minimal cover page
+- Table of contents, numbered chapters and sections, lettered appendices
+- BibTeX references and EPS figures
+
+```
+  content/*.md  ──md2tex──►  tex/sections/*.tex  ──pdf──►  output/<name>.pdf  ──release──►  Conan package
+       ▲                            │
+       └───────── tex2md ◄──────────┘   hand edits made in LaTeX flow back to Markdown
+
+  pdf:      latex → bibtex → latex → .dvi → dvips → .ps → ps2pdf → .pdf
+  figures:  PNG / JPEG / WebP / GIF / TIFF / BMP / SVG / PDF ──Inkscape──► EPS
+```
+
+## Requirements
+
+| Tool | Used for |
+|---|---|
+| Python 3.11+ | The pipeline (3.8–3.10 also works after `pip install tomli`) |
+| [pandoc](https://pandoc.org/installing.html) 3.x | Markdown ⇄ LaTeX conversions |
+| TeX distribution: `latex`, `bibtex`, `dvips` | [MiKTeX](https://miktex.org) or TeX Live. MiKTeX installs missing packages on first build |
+| Ghostscript | `ps2pdf` (or `gswin64c`, used automatically). On MiKTeX, install [Ghostscript](https://ghostscript.com/releases/gsdnld.html) if `ps2pdf` is missing |
+| [Inkscape](https://inkscape.org) 1.x | Figures → EPS. Found on PATH or in `C:\Program Files\Inkscape\bin`; or set `[figures] inkscape` |
+| Pillow (`pip install pillow`) | Reading raster figures (WebP, PNG, JPEG, …) |
+| [Conan](https://conan.io) 2 (`pip install conan`) | Packaging releases |
+| git | Version control |
+| latexmk (optional) | latex/bibtex reruns if it runs (needs Perl on Windows). Otherwise a fixed latex–bibtex–latex–latex sequence is used |
+
+## Starting a new project
+
+1. Copy this folder, rename it, and run `git init` in it.
+2. Run `git config core.hooksPath .githooks` to enable the pre-commit check.
+3. Edit `project.toml`: `[package]` name and version, `[document]` title, subtitle and author, `[[parts]]` list of Markdown files.
+4. Replace the example files in `content/` with your own, and the entries in `content/references.bib`.
+5. Run:
+
+```
+python pipeline.py normalize    # once: puts new Markdown into canonical form, generates LaTeX
+python pipeline.py build        # LaTeX -> figures -> PDF in output/
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `python pipeline.py status` | Shows each section as `in-sync`, `md-changed`, `tex-changed` or `conflict` |
+| `python pipeline.py md2tex` | Regenerates `.tex` for sections whose `.md` changed. Never overwrites a hand-edited `.tex` |
+| `python pipeline.py tex2md` | Writes hand edits made in `.tex` back to the `.md` files |
+| `python pipeline.py figures` | Converts every image under `content/` to `tex/eps/<same path>.eps` (only new or changed images; `--force` redoes all) |
+| `python pipeline.py add-figure IMG --into FILE.md [--caption TEXT] [--width 80]` | Copies an image into `content/figures/`, converts it to EPS, and appends a figure block to the Markdown file |
+| `python pipeline.py pdf [--final]` | Compiles the draft PDF, or with `--final` the final one (TODO notes removed; leftover inline TODO markers are listed) |
+| `python pipeline.py build [--final]` | `md2tex` + `figures` + `pdf` |
+| `python pipeline.py normalize` | Rewrites the `.md` files in the form `tex2md` produces, so later round trips give minimal diffs |
+| `python pipeline.py release X.Y.Z` | Makes a release: sets the version, builds the final PDF, commits, tags `vX.Y.Z` and runs `conan create` |
+| `md2tex --force` / `tex2md --force` | Overwrites in that direction even if the other side changed |
+
+## Editing workflow and version control
+
+The `.md` files, `content/references.bib`, `content/figures/`, `project.toml` and `tex/preamble.tex` are versioned. Everything else in `tex/` and `output/` is generated (see `.gitignore`).
+
+**Editing in Markdown:** edit `content/*.md`, then run `python pipeline.py build`.
+
+**Editing in LaTeX:**
+1. Edit `tex/sections/*.tex` and compile with `python pipeline.py pdf`.
+2. Run `python pipeline.py tex2md` to write the changes back to the matching `.md` files.
+3. Check with `git diff`, then commit.
+
+The pre-commit hook refuses a commit while LaTeX edits are still unsynced.
+
+**How the sync protects your work:** `tex/.sync-state.json` records a hash of both sides at the last sync.
+
+| Situation | md2tex | tex2md |
+|---|---|---|
+| Only `.md` changed | regenerates `.tex` | does nothing |
+| Only `.tex` changed | **skips** (warns) | writes `.md` |
+| Both changed | **skips** (conflict) | **skips** (conflict) |
+
+To resolve a conflict, copy the changes you want to keep into one side, then run `--force` in that direction.
+
+To connect a remote and push:
+
+```
+git remote add origin https://github.com/<user>/<repo>.git
+git push -u origin main --tags
+```
+
+## Releases with Conan
+
+```
+python pipeline.py release 1.0.0      # version -> final PDF -> commit -> tag v1.0.0 -> conan create
+git push && git push --tags
+conan upload <name>/1.0.0 -r <remote> # to your Conan remote (e.g. Artifactory, GitLab, a conan_server)
+```
+
+`conanfile.py` takes the name and version from `[package]` in `project.toml`. It rebuilds the PDF **from the Markdown sources** inside the Conan cache, so a release always matches the committed sources, and packages `doc/<output_name>-<version>.pdf`. Add `-o "&:with_draft=True"` to also package the draft.
+
+The build uses the TeX, pandoc and Inkscape installed on the machine.
+
+To fetch a released PDF elsewhere:
+
+```
+conan install --requires=<name>/1.0.0 --deployer=direct_deploy --deployer-folder=release
+```
+
+The PDF lands in `release/direct_deploy/<name>/doc/`.
+
+## Markdown conventions
+
+| Write in Markdown | Becomes in LaTeX |
+|---|---|
+| `# Title` / `## Sub` / `### Sub-sub` | `\chapter` / `\section` / `\subsection`, numbered by LaTeX (shifted one level down in parts with a `title`) |
+| `# Preface {.unnumbered}` | `\chapter*{Preface}` plus a contents entry |
+| `**bold**`, `*italic*`, `` `code` `` | `\textbf`, `\emph`, `\texttt` |
+| `[text](https://…)`, bare `https://…` | `\href`, `\url` |
+| `[@key]`, `[@a; @b]`, `@key` | `\citep{key}`, `\citep{a,b}`, `\citet{key}`: numbered BibTeX citations |
+| `> **TODO:** …` | `todobox` environment: framed note in drafts, removed in final |
+| `**TODO:**` inside a table or list | `\TODO{}`: boxed marker. Stays visible in final; `pdf --final` warns |
+| Pipe tables | Booktabs `longtable` with column widths from content length |
+| `$…$`, `$$…$$` | Inline / display math |
+| `![Caption](figures/x.webp){width="80%"}` | Figure with caption, `\includegraphics{figures/x}`, which picks `tex/eps/figures/x.eps` |
+
+Don't type numbers into headings: LaTeX numbers chapters, sections and subsections, and letters the appendices. Mark a heading `{.unnumbered}` to leave it unnumbered (e.g. an executive summary or preface).
+
+## Figures
+
+- Put images anywhere under `content/`, usually `content/figures/`, or use `add-figure`.
+- Paths in Markdown are relative to `content/`. Supported formats: PNG, JPEG, WebP, GIF, TIFF, BMP, SVG, PDF.
+- **How the conversion works:** raster images are embedded in a small SVG wrapper, which Inkscape exports as EPS. This avoids Inkscape's import dialog and also covers WebP, which Inkscape can't open directly. SVG and PDF are converted directly and stay vector.
+- **Print size:** a raster image's DPI metadata sets its natural print size (default `[figures] dpi = 300`). The `width` in Markdown scales it in the document.
+- **Hand-made EPS:** an `.eps` placed next to the source image is used as is, with no conversion.
+- **Without Inkscape:** raster images fall back to Pillow's EPS writer (with a warning); SVG and PDF then need Inkscape.
+
+## Bibliography
+
+- **Entries:** go in `content/references.bib`; cite them with `[@key]`.
+- **Settings:** in `[bibliography]` in `project.toml`:
+  - `style`: `unsrtnat` numbers references in order of citation; `plainnat` sorts them alphabetically.
+  - `title`: the heading of the bibliography chapter.
+  - `cite_all = true`: lists every entry, cited or not.
+- **Placement:** the bibliography comes after the main chapters, before the appendices.
+- **Encoding:** classic BibTeX is 8-bit, so write accents as LaTeX in the `.bib` file (`{\'e}`, `{\"o}`) and `--` for en dashes.
+
+## What goes where
+
+| File | Owner | Edit? |
+|---|---|---|
+| `project.toml` | you | Metadata, version, section order, bibliography and figure settings |
+| `content/**/*.md` | you | Source text (versioned) |
+| `content/references.bib` | you | BibTeX database (versioned) |
+| `content/figures/` | you | Source images (versioned) |
+| `tex/sections/**/*.tex` | pipeline + you | Yes: synced back with `tex2md` (not versioned) |
+| `tex/preamble.tex` | you | Packages and style (versioned). Created once from `pipeline/templates/preamble.tex` |
+| `tex/main.tex`, `tex/final.tex`, `tex/references.bib`, `tex/eps/` | pipeline | No: regenerated |
+| `pipeline/templates/main.tex` | template | Document skeleton: class, cover page, contents |
+| `pipeline/md2tex.lua` | template | Conversion rules |
+| `conanfile.py` | template | Release packaging |
+| `.githooks/pre-commit` | template | Blocks commits with unsynced LaTeX edits |
+| `output/*.pdf` | pipeline | No: rebuild instead |
+
+## Editing LaTeX so it syncs back cleanly
+
+`tex2md` uses pandoc's LaTeX reader, so anything with a Markdown equivalent survives:
+- text, headings, emphasis, lists and links
+- citations, `\src{}` tags and `todobox` notes
+- tables in the generated `longtable` form
+- math and figures
+
+Things that don't survive:
+- Layout-only commands (`\vspace`, `\newpage`, custom macros) are dropped in Markdown. Put layout into `tex/preamble.tex`.
+- Keep tables in the generated form (one row per line, `&` separators, `\\` line ends).
+
+Always check `git diff` after `tex2md`.
+
+## Customising the look
+
+- **Packages and style:** `tex/preamble.tex` (per project) or `pipeline/templates/preamble.tex` (default for new projects).
+- **Class options, cover page:** `pipeline/templates/main.tex` (e.g. `12pt`, `twoside`, `openright`).
+- **Fonts:** Computer Modern roman by default (via `lmodern`). For another classic font, replace `\usepackage{lmodern}` in `tex/preamble.tex`, e.g. `\usepackage{mathptmx}` for Times.

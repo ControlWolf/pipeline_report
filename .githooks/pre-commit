@@ -1,0 +1,8 @@
+#!/bin/sh
+# Refuse a commit while hand edits in tex/sections/*.tex are not yet synced back to the
+# Markdown (the Markdown is what git versions). Enable once per clone with:
+#     git config core.hooksPath .githooks
+PY=python3
+command -v "$PY" >/dev/null 2>&1 || PY=python
+command -v "$PY" >/dev/null 2>&1 || PY=py
+exec "$PY" pipeline.py status --check
