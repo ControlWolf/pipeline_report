@@ -76,7 +76,7 @@ flowchart TB
 | Ghostscript | `ps2pdf` (or `gswin64c`, used automatically). On MiKTeX, install [Ghostscript](https://ghostscript.com/releases/gsdnld.html) if `ps2pdf` is missing |
 | [Inkscape](https://inkscape.org) 1.x | Figures → EPS. Found on PATH or in `C:\Program Files\Inkscape\bin`; or set `[figures] inkscape` |
 | Pillow (`pip install pillow`) | Reading raster figures (WebP, PNG, JPEG, …) |
-| pypdf (`pip install pypdf`) | Extracting text from PDF sources (`ingest`) |
+| PyMuPDF (`pip install pymupdf`) | Extracting text from PDFs (`ingest`, `style`). Falls back to `pdftotext`, then pypdf (`pip install pypdf`, may split words) |
 | python-pptx (optional) | Extracting text from PPTX sources |
 | [Conan](https://conan.io) 2 (`pip install conan`) | Packaging releases |
 | git | Version control |
@@ -107,6 +107,23 @@ python pipeline.py build        # LaTeX -> figures -> PDF in output/
 - **`CLAUDE.md`** tells Claude how to work on the report: read the sources, edit only the Markdown, cite everything, mark gaps as TODOs, never overwrite your LaTeX edits, build and report back. Claude Code reads it automatically; in other tools, point Claude to it.
 - **`prompts/`** holds a first-draft prompt and short refinement prompts.
 
+### Writing in your own voice
+
+Claude can write the report so it reads as if you wrote it:
+
+1. Run `python pipeline.py style ~/thesis.pdf ~/papers/*.pdf`. Use your own writing only; the more text, the better.
+2. The command measures your style and writes it to `STYLE.md` (readable) and `style/profile.json`:
+   - sentence length
+   - I / we / passive voice
+   - spelling variant (British, American or Oxford)
+   - favourite connectors and sentence openers
+   - Latin abbreviations, hedging and recurring phrases
+   - a few sample passages
+3. Ask Claude: *"Read my samples and STYLE.md and write the Voice in brief and Do / don't sections."* These qualitative rules sit above the measured block.
+4. Claude follows `STYLE.md` whenever it drafts or edits (see `CLAUDE.md`).
+
+Reruns, for example with new samples, replace only the measured block, so your hand-written rules are kept. The samples themselves don't need to be in the repo. `STYLE.md` and `style/` are versioned.
+
 ## Commands
 
 | Command | What it does |
@@ -120,6 +137,7 @@ python pipeline.py build        # LaTeX -> figures -> PDF in output/
 | `python pipeline.py pdf [--final]` | Compiles the draft PDF, or with `--final` the final one (TODO notes removed; leftover inline TODO markers are listed) |
 | `python pipeline.py build [--final]` | `md2tex` + `figures` + `pdf` |
 | `python pipeline.py normalize` | Rewrites the `.md` files in the form `tex2md` produces, so later round trips give minimal diffs |
+| `python pipeline.py style SAMPLE... [--show]` | Measures your writing style from your own texts (PDF, DOCX, MD, TXT) into `STYLE.md`, which Claude follows; see *Writing in your own voice* |
 | `python pipeline.py release X.Y.Z` | Makes a release: sets the version, builds the final PDF, commits, tags `vX.Y.Z` and runs `conan create` |
 | `md2tex --force` / `tex2md --force` | Overwrites in that direction even if the other side changed |
 
