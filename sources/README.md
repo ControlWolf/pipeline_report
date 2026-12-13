@@ -8,7 +8,7 @@ python pipeline.py ingest
 
 The `ingest` command:
 - **Extracts the text** of every document, page by page, to `_extracted/<name>.md`.
-- **Lists them in `_extracted/INDEX.md`.** Pages without a text layer, or with very little text (slides, scans, figures), are flagged so Claude knows to look at the original page.
+- **Lists them in `_extracted/INDEX.md`.** Pages without a text layer, or with very little text (slides, scans, figures), are flagged so the assistant knows to look at the original page.
 - **Adds a BibTeX entry** for each new document, so the report can cite it as `[@key]`.
 
 The documents here are never changed by the pipeline. `_extracted/` is regenerated and not versioned.

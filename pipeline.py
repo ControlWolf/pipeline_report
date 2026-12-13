@@ -20,7 +20,7 @@ of both sides at the last sync, so the pipeline never silently overwrites edits:
 
 Commands
     python pipeline.py ingest [--force]   extract the input documents in sources/ (PDF, DOCX, ...)
-                                          to text for Claude, list image-only pages, add a BibTeX
+                                          to text for the LLM, list image-only pages, add a BibTeX
                                           entry per document
     python pipeline.py status [--check]   sync state of every section (--check: exit 1 if
                                           LaTeX edits are not yet synced back to Markdown)
@@ -35,7 +35,10 @@ Commands
     python pipeline.py normalize          rewrite .md files in the canonical form tex2md
                                           produces (once, on new content)
     python pipeline.py style SAMPLE...    measure the author's writing style from their own texts
-                                          (PDF, DOCX, MD, ...) into STYLE.md, which Claude follows
+                                          (PDF, DOCX, MD, ...) into STYLE.md, which the LLM follows
+    python pipeline.py prompt "REQUEST"   pack instructions, style, sources and report files into one
+                                          prompt for any LLM (chat, local model, API) -> prompts/out/
+    python pipeline.py apply REPLY.md     write the files from the LLM's reply back into the report
     python pipeline.py release X.Y.Z      set the version, build the final PDF, commit,
                                           tag vX.Y.Z and create the Conan package
 
@@ -708,8 +711,8 @@ Write every draft and edit in this voice. The measured profile below comes from 
 ## Voice in brief
 
 > **TODO:** Describe the voice in 5-10 rules: person (I / we / impersonal), tone, how claims are introduced
-> and hedged, how paragraphs are linked, preferred terms, spelling. Ask Claude: "Read my samples and the
-> measured profile, and write this section."
+> and hedged, how paragraphs are linked, preferred terms, spelling. Let an LLM draft it:
+> `python pipeline.py prompt --voice <samples>`, then `python pipeline.py apply <reply>`; or ask your coding agent.
 
 ## Do / don't
 
@@ -751,7 +754,287 @@ def cmd_style(cfg, a):
     print(f"style: measured profile written to {os.path.relpath(target, ROOT)} "
           f"({prof['words']} words, median sentence {prof['sentence_length']['median']} words, "
           f"{spelling_verdict(prof['spelling']).split(':')[0]}).")
-    print("       Next: ask Claude to write the 'Voice in brief' and 'Do / don't' sections from your samples.")
+    print("       Next: write the 'Voice in brief' and 'Do / don't' sections, by hand or with any LLM:")
+    print("       python pipeline.py prompt --voice " + " ".join(a.samples) + "   then   python pipeline.py apply REPLY.md")
+
+
+# ----------------------------------------------------------------- any LLM: prompt bundles and replies
+FILE_MARK = re.compile(r"^=== FILE: (.+?) ===\s*$", re.M)
+BIB_MARK = "=== BIBTEX: new entries ==="
+END_MARK = "=== END ==="
+ANSWER_FORMAT = f"""## How to answer
+
+Return **every file you change, in full** (not a diff), each one introduced by a marker line and wrapped in a
+fence of four tildes, like this:
+
+=== FILE: path/to/file.md ===
+~~~~markdown
+...the complete new content of the file...
+~~~~
+
+- Use exactly the paths shown in this prompt. A new chapter gets a new path in the same folder.
+- Leave out files you do not change.
+- If you used a source that has no BibTeX key yet, add the entries after the files:
+
+{BIB_MARK}
+~~~~bibtex
+@misc{{key, author = {{...}}, title = {{...}}, year = {{...}}, howpublished = {{\\url{{...}}}}}}
+~~~~
+
+- Finish with the line `{END_MARK}`, followed by a short list: what you changed, what is still open (TODOs),
+  and any claim you could not verify.
+"""
+
+
+def agent_rules():
+    """The writing rules from AGENTS.md (the single source of instructions for every assistant)."""
+    p = os.path.join(ROOT, "AGENTS.md")
+    if not os.path.exists(p):
+        return ""
+    t = read(p)
+    m = re.search(r"^## Writing rules\s*$(.*?)(?=^## |\Z)", t, re.M | re.S)
+    return (m.group(1) if m else t).strip()
+
+
+def bib_keys(cfg):
+    b = bib_file(cfg)
+    if not b:
+        return []
+    out = []
+    for m in re.finditer(r"@(\w+)\s*\{\s*([^,\s]+)\s*,(.*?)(?=^@|\Z)", read(b), re.S | re.M):
+        if m.group(1).lower() in ("comment", "string", "preamble"):
+            continue
+        f = lambda k: (re.search(k + r"\s*=\s*[{\"](.+?)[}\"]\s*,?\s*$", m.group(3), re.M | re.I) or [None, ""])[1]
+        title = re.sub(r"[{}]", "", f("title"))[:110]
+        out.append(f"- `{m.group(2)}`: {re.sub(r'[{}]', '', f('author'))[:50]} ({f('year')}). {title}")
+    return out
+
+
+def source_texts(cfg, only=None):
+    """[(cite key, path, text)] of the extracted sources, in INDEX order."""
+    idx = os.path.join(ROOT, cfg["sources"]["extract_to"], "INDEX.md")
+    if not os.path.exists(idx):
+        return []
+    out = []
+    for line in read(idx).splitlines():
+        m = re.search(r"\[@([^\]]+)\].*?`([^`]+\.md)`", line)
+        if not m:
+            continue
+        key, path = m.group(1), m.group(2)
+        if only and key not in only and not any(o in path for o in only):
+            continue
+        full = os.path.join(ROOT, path)
+        if os.path.exists(full):
+            out.append((key, path, read(full)))
+    return out
+
+
+def report_files(cfg, wanted):
+    """Report files in document order; `wanted` entries match a path, a folder, a path prefix or a file-name prefix."""
+    files = []
+    want = [w.replace(os.sep, "/").replace("\\", "/").lstrip("./") for w in (wanted or [])]
+    for _, _, md_rel, _, _ in sections(cfg):
+        path = os.path.relpath(p_content(cfg, md_rel), ROOT).replace(os.sep, "/")
+        if not want or any(path.startswith(w) or os.path.basename(path).startswith(w) for w in want):
+            files.append(path)
+    if wanted and not files:
+        sys.exit(f"No report file matches {' '.join(wanted)}; see `python pipeline.py status` for the list.")
+    return files
+
+
+def fit(chunks, budget):
+    """Shorten the largest chunks until the total fits the budget (characters)."""
+    total = sum(len(c[2]) for c in chunks)
+    if total <= budget or not chunks:
+        return chunks, False
+    share = max(budget // len(chunks), 2000)
+    out = []
+    for k, p, t in chunks:
+        if len(t) > share:
+            t = t[:share] + f"\n\n[... truncated: {len(t) - share} more characters in `{p}`; ask for it if needed ...]\n"
+        out.append((k, p, t))
+    return out, True
+
+
+def cmd_prompt(cfg, a):
+    cfg_style = os.path.join(ROOT, cfg.get("style", {}).get("file", "STYLE.md"))
+    parts = []
+    if a.voice:
+        if not os.path.exists(cfg_style) or STYLE_BEGIN not in read(cfg_style):
+            sys.exit("Run `python pipeline.py style SAMPLE...` first; the voice prompt builds on the measured profile.")
+        if not a.request:
+            sys.exit("Give the same samples: python pipeline.py prompt --voice thesis.pdf paper.pdf")
+        cur = read(cfg_style)
+        samples, used = [], 0
+        per = max(a.max_chars // max(len(a.request), 1), 20000)
+        for s in a.request:
+            raw, _ = sample_text(s)
+            txt = prose(raw)
+            mid = max(0, len(txt) // 2 - per // 2)            # skip front matter: take the middle
+            samples.append((os.path.basename(s), s, txt[mid:mid + per]))
+        parts += ["# Task", "",
+                  "Below are samples of the author's own writing and a measured profile of their style. Write the "
+                  "qualitative part of their style guide: the sections **Voice in brief** (5-10 numbered rules: person, "
+                  "tone, how claims are introduced and hedged, how sentences and paragraphs are linked, sentence shape, "
+                  "tense, spelling, preferred and avoided words, each with short examples from the samples) and "
+                  "**Do / don't** (two short lists). Base every rule on evidence in the samples or the profile. The guide "
+                  "will be used to write technical reports in this voice, so note what to keep and what belongs only to "
+                  "the samples' genre.", "",
+                  "Return the whole STYLE.md file: your sections first, then the measured profile block copied unchanged "
+                  "(from the BEGIN to the END marker).", "",
+                  "# Current STYLE.md", "", "~~~~markdown", cur.strip(), "~~~~", "", "# Writing samples", ""]
+        for name, _, t in samples:
+            parts += [f"## {name}", "", "~~~~text", t.strip(), "~~~~", ""]
+        parts += [ANSWER_FORMAT.replace("path/to/file.md", "STYLE.md")]
+    else:
+        if not a.request:
+            sys.exit('Say what you want: python pipeline.py prompt "Resolve the TODOs in chapter 5"  (or a prompt file)')
+        req = " ".join(a.request)
+        if len(a.request) == 1 and os.path.isfile(a.request[0]):
+            req = read(a.request[0])
+            req = req.split("\n---\n", 1)[1] if "\n---\n" in req else req      # drop the usage notes
+            if re.search(r"<[a-z][^<>\n]{2,}>", req):
+                print("  note: the prompt file still has <placeholders>; fill them in first for a better result.")
+        files = report_files(cfg, a.files)
+        srcs = [] if a.no_sources else source_texts(cfg, a.sources)
+        fixed = sum(len(read(os.path.join(ROOT, f))) for f in files) + 20000
+        srcs, cut = fit(srcs, max(a.max_chars - fixed, 10000))
+        meta = cfg["document"]
+        parts += ["# Task", "", req.strip(), "",
+                  "# Context", "",
+                  f"You are helping {meta.get('author') or 'the author'} write the report *{meta.get('title', '')}*. "
+                  "The report is written in Markdown (pandoc flavour) and typeset with LaTeX. You do not have access to "
+                  "the files; everything you need is in this prompt. Follow the rules below exactly.", "",
+                  "# Rules", "", agent_rules() or "Cite every fact as [@key]; do not invent facts; mark gaps as TODOs.", ""]
+        if os.path.exists(cfg_style):
+            parts += ["# The author's voice (STYLE.md)", "", "Write every sentence in this voice.", "",
+                      "~~~~markdown", read(cfg_style).strip(), "~~~~", ""]
+        keys = bib_keys(cfg)
+        if keys:
+            parts += ["# Bibliography: cite these keys as [@key]", ""] + keys + [""]
+        if srcs:
+            parts += ["# Sources (text extracted from the input documents)", "",
+                      "Pages without a text layer (slides, figures) are missing from this text; do not guess their content."
+                      + (" Some sources are truncated to fit." if cut else ""), ""]
+            for k, p, t in srcs:
+                parts += [f"## Source [@{k}] ({p})", "", "~~~~text", t.strip(), "~~~~", ""]
+        parts += [f"# Current report files ({len(files)})", "",
+                  f"In document order. The chapter order is set in project.toml; new files must be listed there.", ""]
+        for f in files:
+            parts += [f"=== FILE: {f} ===", "~~~~markdown", read(os.path.join(ROOT, f)).strip(), "~~~~", ""]
+        parts += [ANSWER_FORMAT]
+    text = "\n".join(parts)
+    if a.output:
+        out = a.output
+    else:
+        tag = "voice" if a.voice else slug(" ".join(a.request) if not os.path.isfile(a.request[0]) else
+                                            os.path.splitext(os.path.basename(a.request[0]))[0], 30)
+        out = os.path.join(ROOT, "prompts", "out", datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + tag + ".md")
+    write(out, text)
+    print(f"prompt: {os.path.relpath(out, ROOT)}  ({len(text):,} characters, about {len(text) // 4:,} tokens)")
+    if len(text) // 4 > 120000:
+        print("  note: that is long for many models; narrow it with --files, --sources KEY or --no-sources, or --max-chars.")
+    print("  Paste it into any LLM, save the whole reply to a file, then: python pipeline.py apply REPLY.md")
+
+
+def parse_reply(text):
+    marks = list(FILE_MARK.finditer(text))
+    files = {}
+    def unfence(body):
+        lines = body.strip("\n").splitlines()
+        if lines and re.match(r"^\s*(~{3,}|`{3,})", lines[0]):
+            fence = re.match(r"^\s*(~{3,}|`{3,})", lines[0]).group(1)
+            lines = lines[1:]
+            for i in range(len(lines) - 1, -1, -1):
+                if lines[i].strip().startswith(fence[0] * len(fence)) and lines[i].strip().strip(fence[0]) == "":
+                    lines = lines[:i]
+                    break
+        return "\n".join(lines).strip("\n") + "\n"
+    stops = [m.start() for m in marks] + [text.find(BIB_MARK) if BIB_MARK in text else len(text),
+                                          text.find(END_MARK) if END_MARK in text else len(text), len(text)]
+    for m in marks:
+        end = min(s for s in stops if s > m.start())
+        files[m.group(1).strip().strip("`")] = unfence(text[m.end():end])
+    bib = ""
+    if BIB_MARK in text:
+        start = text.index(BIB_MARK) + len(BIB_MARK)
+        end = text.find(END_MARK, start)
+        bib = unfence(text[start:end if end > 0 else len(text)])
+    return files, bib
+
+
+def cmd_apply(cfg, a):
+    text = read(a.reply)
+    files, bib = parse_reply(text)
+    if not files and not bib.strip():
+        sys.exit("No '=== FILE: path ===' blocks found. The reply must use the format at the end of the prompt.")
+    st = load_state(cfg)
+    by_path = {os.path.relpath(p_content(cfg, s[2]), ROOT).replace(os.sep, "/"): s for s in sections(cfg)}
+    content_root = os.path.relpath(p_content(cfg), ROOT).replace(os.sep, "/")
+    style_rel = cfg.get("style", {}).get("file", "STYLE.md")
+    plan, problems = [], []
+    for path, body in files.items():
+        norm = os.path.normpath(path).replace(os.sep, "/")
+        if norm.startswith("../") or os.path.isabs(path) or norm.split("/")[0] in ("tex", "sources", "output", "pipeline", ".git"):
+            problems.append(f"{path}: outside the report text; skipped")
+            continue
+        if norm == style_rel:
+            cur = read(os.path.join(ROOT, norm)) if os.path.exists(os.path.join(ROOT, norm)) else ""
+            if STYLE_BEGIN in cur:              # keep the measured block exactly as measured
+                head = re.split(r"<!--\s*BEGIN MEASURED PROFILE", body)[0].rstrip()
+                body = head + "\n\n" + cur[cur.index(STYLE_BEGIN):]
+            plan.append((norm, body, "style"))
+            continue
+        if not norm.endswith(".md"):
+            problems.append(f"{path}: only Markdown files are applied; skipped")
+            continue
+        if norm in by_path:
+            _, _, md_rel, tex_rel, _ = by_path[norm]
+            state = classify(cfg, st, md_rel, tex_rel)[0]
+            if state in ("tex-changed", "conflict"):
+                problems.append(f"{path}: its LaTeX has edits not yet in the Markdown ({state}); run tex2md first; skipped")
+                continue
+            plan.append((norm, body, "update"))
+        else:
+            plan.append((norm, body, "new"))
+    for norm, body, kind in plan:
+        full = os.path.join(ROOT, norm)
+        old = read(full) if os.path.exists(full) else ""
+        if old == body:
+            print(f"  same     {norm}")
+            continue
+        o, n = old.splitlines(), body.splitlines()
+        import difflib
+        d = list(difflib.unified_diff(o, n, lineterm="", n=0))
+        add = sum(1 for l in d if l.startswith("+") and not l.startswith("+++"))
+        rem = sum(1 for l in d if l.startswith("-") and not l.startswith("---"))
+        label = {"update": "update", "new": "NEW", "style": "style"}[kind]
+        print(f"  {label:<8} {norm}  (+{add} / -{rem} lines)")
+        if not a.dry_run:
+            write(full, body)
+    new_parts = [norm for norm, _, kind in plan if kind == "new"]
+    if bib.strip():
+        b = bib_file(cfg)
+        if not b:
+            problems.append("BibTeX entries given, but the project has no bibliography file; skipped")
+        else:
+            have = set(re.findall(r"@\w+\s*\{\s*([^,\s]+)", read(b)))
+            entries = re.findall(r"@\w+\s*\{.*?(?=^@|\Z)", bib, re.S | re.M)
+            fresh = [e.strip() for e in entries if re.match(r"@\w+\s*\{\s*([^,\s]+)", e).group(1) not in have]
+            print(f"  bibtex   {len(fresh)} new entr{'y' if len(fresh) == 1 else 'ies'} ({len(entries) - len(fresh)} already present)")
+            if fresh and not a.dry_run:
+                write(b, read(b).rstrip() + "\n\n" + "\n\n".join(fresh) + "\n")
+    for p in problems:
+        print("  skipped  " + p)
+    if new_parts:
+        missing = [p for p in new_parts if p not in {os.path.relpath(p_content(cfg, s[2]), ROOT).replace(os.sep, '/') for s in sections(cfg)}]
+        for p in missing:
+            print(f"  note: {p} is not listed in [[parts]] in project.toml; add it to include it in the PDF.")
+    tail = text.split(END_MARK, 1)[1].strip() if END_MARK in text else ""
+    if tail:
+        print("\nThe model's notes:\n" + "\n".join("  " + l for l in tail.splitlines()[:30]))
+    print("\n" + ("Dry run: nothing written." if a.dry_run else
+                  "Applied. Review with `git diff`, then: python pipeline.py normalize && python pipeline.py build"))
 
 
 # ----------------------------------------------------------------- main.tex
@@ -1057,6 +1340,17 @@ def main():
     sp = sub.add_parser("style")
     sp.add_argument("samples", nargs="*", help="your own writing: PDF, DOCX, ODT, MD, TXT, TeX")
     sp.add_argument("--show", action="store_true", help="print the current STYLE.md")
+    sp = sub.add_parser("prompt", help="build a self-contained prompt for any LLM")
+    sp.add_argument("request", nargs="*", help="what you want (text or a prompt file); with --voice: your samples")
+    sp.add_argument("--files", nargs="+", help="report files to include (path, folder or name prefix; default: all)")
+    sp.add_argument("--sources", nargs="+", help="only these sources (cite keys or file-name parts)")
+    sp.add_argument("--no-sources", action="store_true", help="leave the source texts out")
+    sp.add_argument("--max-chars", type=int, default=400000, help="size budget (default 400000, about 100k tokens)")
+    sp.add_argument("--voice", action="store_true", help="ask the LLM to write the qualitative part of STYLE.md")
+    sp.add_argument("-o", "--output", help="output file (default prompts/out/<time>.md)")
+    sp = sub.add_parser("apply", help="write an LLM reply back into the report")
+    sp.add_argument("reply", help="file with the model's whole reply")
+    sp.add_argument("--dry-run", action="store_true", help="show what would change, write nothing")
     sp = sub.add_parser("release")
     sp.add_argument("version"); sp.add_argument("--allow-dirty", action="store_true")
     sp.add_argument("--no-conan", action="store_true")
@@ -1064,7 +1358,8 @@ def main():
     cfg = load_config()
     {"status": cmd_status, "md2tex": cmd_md2tex, "tex2md": cmd_tex2md, "pdf": cmd_pdf,
      "build": cmd_build, "normalize": cmd_normalize, "figures": cmd_figures,
-     "add-figure": cmd_add_figure, "release": cmd_release, "ingest": cmd_ingest, "style": cmd_style}[a.cmd](cfg, a)
+     "add-figure": cmd_add_figure, "release": cmd_release, "ingest": cmd_ingest, "style": cmd_style,
+            "prompt": cmd_prompt, "apply": cmd_apply}[a.cmd](cfg, a)
 
 
 if __name__ == "__main__":

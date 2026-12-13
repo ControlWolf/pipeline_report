@@ -28,3 +28,6 @@ output/
 build/
 CMakeUserPresets.json
 __pycache__/
+
+# Prompt bundles built by `pipeline.py prompt` (contain source text; regenerate any time)
+prompts/out/

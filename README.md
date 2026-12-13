@@ -1,6 +1,6 @@
 # Report pipeline template: Markdown ⇄ LaTeX → PDF (classic LaTeX)
 
-A reusable setup for writing reports from a folder of input documents. You draft and refine the report with Claude through prompts, fine-tune it in LaTeX, and publish versioned PDF releases. The Markdown is kept as the version-controlled source.
+A reusable setup for writing reports from a folder of input documents. You draft and refine the report through prompts with the LLM of your choice (a coding agent, a web chat, a local model or an API), fine-tune it in LaTeX, and publish versioned PDF releases. The Markdown is kept as the version-controlled source.
 
 The output is a standard LaTeX `report`:
 - Computer Modern roman type and a minimal cover page
@@ -20,7 +20,8 @@ flowchart TB
     end
 
     subgraph S2["2 · Write"]
-        CL["<b>Claude</b><br/>CLAUDE.md + prompts/"]
+        CL["<b>Any LLM</b><br/>agent: AGENTS.md<br/>chat: prompt → apply"]
+        STY["<b>STYLE.md</b><br/>your voice"]
         MD["<b>content/*.md</b><br/>source of truth"]
         BIB["<b>references.bib</b><br/>BibTeX"]
         FIG["<b>content/figures/</b><br/>PNG · JPEG · WebP · SVG"]
@@ -47,6 +48,7 @@ flowchart TB
     SRC --> ING --> EXT --> CL
     ING -. "new entries" .-> BIB
     YOU -- "prompts" --> CL
+    STY --> CL
     CL --> MD
     YOU -- "edits" --> MD
     YOU -- "edits" --> SEC
@@ -62,7 +64,7 @@ flowchart TB
 ```
 
 1. **Input:** the documents in `sources/` are extracted to text (`ingest`), and each one gets a BibTeX entry.
-2. **Write:** Claude drafts and refines the Markdown from the sources and your prompts (rules in `CLAUDE.md`); you can also edit it yourself.
+2. **Write:** an LLM drafts and refines the Markdown from the sources and your prompts, in your voice (`STYLE.md`) and by the rules in `AGENTS.md`. You can also edit it yourself.
 3. **Typeset:** the Markdown is converted to LaTeX (`md2tex`). You may edit the LaTeX directly; `tex2md` brings those edits back into the Markdown. Figures go to EPS via Inkscape, and the classic route latex → bibtex → dvips → ps2pdf produces the PDF.
 4. **Version and release:** git versions the sources and Markdown; a commit is refused while LaTeX edits are unsynced. `release X.Y.Z` tags the version and packages the final PDF with Conan.
 
@@ -89,7 +91,7 @@ flowchart TB
 3. Edit `project.toml`: `[package]` name and version, and `[document]` title, subtitle and author.
 4. Put the input documents into `sources/` (PDFs, Word files, notes, images).
 5. Delete the example chapters in `content/` and the example entries in `content/references.bib`.
-6. Ask Claude for a first draft with `prompts/01_initial_draft.md`. Claude reads `CLAUDE.md`, runs `ingest`, writes the chapters, lists them in `[[parts]]` and builds the PDF.
+6. Get a first draft with `prompts/01_initial_draft.md`, from a coding agent or any chat model (see *Working with an LLM*).
 7. Refine with prompts (`prompts/02_refine.md` has examples) or by editing yourself:
 
 ```
@@ -102,14 +104,48 @@ python pipeline.py build        # LaTeX -> figures -> PDF in output/
 
 - **`sources/`** holds the documents the report is based on: PDF, DOCX, ODT, RTF, HTML, MD/TXT, PPTX and images, in subfolders if you like. They are versioned in git and never changed by the pipeline.
 - **`python pipeline.py ingest`** extracts the text of each document, page by page, to `sources/_extracted/<name>.md`, and writes an index in `sources/_extracted/INDEX.md`. Only new or changed files are extracted again; `--force` redoes all of them.
-  - The index flags pages *without text* and pages *with little text*: slides, scans and figures whose content is in images. Claude is told to look at those pages in the original.
+  - The index flags pages *without text* and pages *with little text*: slides, scans and figures whose content is in images. The assistant is told to look at those pages in the original.
   - Each new document gets a BibTeX entry (`@misc` with a `file` field), so the report can cite it as `[@key]`. The key is shown in the index.
-- **`CLAUDE.md`** tells Claude how to work on the report: read the sources, edit only the Markdown, cite everything, mark gaps as TODOs, never overwrite your LaTeX edits, build and report back. Claude Code reads it automatically; in other tools, point Claude to it.
+- **`AGENTS.md`** holds the rules for any assistant:
+  - read the sources and edit only the Markdown
+  - cite everything and mark gaps as TODOs
+  - write in your voice
+  - never overwrite your LaTeX edits
+  - build and report back
 - **`prompts/`** holds a first-draft prompt and short refinement prompts.
+
+### Working with an LLM
+
+The pipeline does not depend on a particular model or vendor. The rules are the same everywhere, but results depend on the model you choose. There are two ways to work.
+
+**A coding agent that can read files and run commands** (for example Claude Code, OpenAI Codex, Cursor, GitHub Copilot or Gemini CLI). Open the folder and paste a prompt from `prompts/`. The agent reads the sources and chapters itself, edits the Markdown and can run the build.
+- Many agents read `AGENTS.md` automatically.
+- Claude Code reads `CLAUDE.md`, which only points to `AGENTS.md`.
+- For any other tool, start with "Read AGENTS.md first."
+
+**Any chat model** (a web chat, a local model or an API call):
+
+```
+python pipeline.py prompt "Resolve the TODOs in chapter 5" --files 05
+#   -> prompts/out/<time>-resolve_the_todos....md : paste it into the chat
+#   save the model's whole reply as reply.md, then
+python pipeline.py apply reply.md --dry-run     # see what would change
+python pipeline.py apply reply.md               # write it
+python pipeline.py normalize && python pipeline.py build
+```
+
+- **What `prompt` packs:** one self-contained file with your request, the rules from `AGENTS.md`, `STYLE.md`, the BibTeX keys, the extracted source text and the current report files. It ends with exact instructions for the reply format.
+- **What goes in:** `--files` limits which chapters are included (path, folder or name prefix). `--sources KEY` or `--no-sources` limits the sources. `--max-chars` sets the size budget, and long sources are cut to fit. A prompt file such as `prompts/01_initial_draft.md` works in place of the request text.
+- **What `apply` writes:** only Markdown files of the report, `STYLE.md` and new BibTeX entries.
+  - It never writes into `tex/`, `sources/` or anything outside the project.
+  - It skips a chapter whose LaTeX has edits not yet synced back (run `tex2md` first).
+  - It keeps the measured block of `STYLE.md` exactly as measured.
+  - It prints the model's closing notes (what changed, what is open).
+- **Prompt bundles** go to `prompts/out/`, which is not versioned because the bundles contain the source text. Check with your organization before pasting non-public sources into an external service; a local model avoids the question.
 
 ### Writing in your own voice
 
-Claude can write the report so it reads as if you wrote it:
+An LLM can write the report so it reads as if you wrote it:
 
 1. Run `python pipeline.py style ~/thesis.pdf ~/papers/*.pdf`. Use your own writing only; the more text, the better.
 2. The command measures your style and writes it to `STYLE.md` (readable) and `style/profile.json`:
@@ -119,8 +155,11 @@ Claude can write the report so it reads as if you wrote it:
    - favourite connectors and sentence openers
    - Latin abbreviations, hedging and recurring phrases
    - a few sample passages
-3. Ask Claude: *"Read my samples and STYLE.md and write the Voice in brief and Do / don't sections."* These qualitative rules sit above the measured block.
-4. Claude follows `STYLE.md` whenever it drafts or edits (see `CLAUDE.md`).
+3. Add the qualitative rules, the *Voice in brief* and *Do / don't* sections above the measured block, in one of three ways:
+   - write them yourself
+   - ask a coding agent: *"Read my samples and STYLE.md and write the Voice in brief and Do / don't sections."*
+   - with a chat model: run `python pipeline.py prompt --voice ~/thesis.pdf ~/papers/*.pdf`, paste the result, then `python pipeline.py apply reply.md`
+4. Every prompt, from an agent or from `pipeline.py prompt`, then carries `STYLE.md`, so drafts and edits follow your voice.
 
 Reruns, for example with new samples, replace only the measured block, so your hand-written rules are kept. The samples themselves don't need to be in the repo. `STYLE.md` and `style/` are versioned.
 
@@ -137,7 +176,9 @@ Reruns, for example with new samples, replace only the measured block, so your h
 | `python pipeline.py pdf [--final]` | Compiles the draft PDF, or with `--final` the final one (TODO notes removed; leftover inline TODO markers are listed) |
 | `python pipeline.py build [--final]` | `md2tex` + `figures` + `pdf` |
 | `python pipeline.py normalize` | Rewrites the `.md` files in the form `tex2md` produces, so later round trips give minimal diffs |
-| `python pipeline.py style SAMPLE... [--show]` | Measures your writing style from your own texts (PDF, DOCX, MD, TXT) into `STYLE.md`, which Claude follows; see *Writing in your own voice* |
+| `python pipeline.py style SAMPLE... [--show]` | Measures your writing style from your own texts (PDF, DOCX, MD, TXT) into `STYLE.md`, which the LLM follows; see *Writing in your own voice* |
+| `python pipeline.py prompt REQUEST [--files ...] [--sources ...] [--no-sources] [--voice]` | Builds one self-contained prompt for any chat model; see *Working with an LLM* |
+| `python pipeline.py apply REPLY.md [--dry-run]` | Writes the files from the model's reply back into the report |
 | `python pipeline.py release X.Y.Z` | Makes a release: sets the version, builds the final PDF, commits, tags `vX.Y.Z` and runs `conan create` |
 | `md2tex --force` / `tex2md --force` | Overwrites in that direction even if the other side changed |
 
@@ -234,7 +275,9 @@ Don't type numbers into headings: LaTeX numbers chapters, sections and subsectio
 | `project.toml` | you | Metadata, version, section order, sources, bibliography and figure settings |
 | `sources/` | you | Input documents (versioned, never modified) |
 | `sources/_extracted/` | pipeline | Extracted text and `INDEX.md` (regenerated, not versioned) |
-| `CLAUDE.md`, `prompts/` | you | Instructions and prompts for working on the report with Claude |
+| `AGENTS.md`, `prompts/` | you | Instructions and prompts for any LLM (`CLAUDE.md` only points to `AGENTS.md`) |
+| `STYLE.md`, `style/` | you / `style` | Your writing voice |
+| `prompts/out/` | `prompt` | Prompt bundles for chat models (not versioned) |
 | `content/**/*.md` | you | Source text (versioned) |
 | `content/references.bib` | you | BibTeX database (versioned) |
 | `content/figures/` | you | Source images (versioned) |
