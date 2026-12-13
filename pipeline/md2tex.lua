@@ -68,7 +68,7 @@ local block_pass = {
 }
 
 local function render(blocks)
-  local s = pandoc.write(pandoc.Pandoc(blocks), "latex", { wrap_text = "none" })
+  local s = pandoc.write(pandoc.Pandoc(blocks), "latex", { wrap_text = "none", cite_method = "natbib" })
   s = s:gsub("%s+$", ""):gsub("\n\n+", " \\newline "):gsub("\n", " ")
   return s
 end

@@ -54,9 +54,10 @@ class ReportConan(ConanFile):
 
     def export_sources(self):
         # Markdown, figures, bibliography, configuration, pipeline code and the LaTeX style.
-        # Generated LaTeX, build artefacts and PDFs stay out: the release is rebuilt from source.
+        # Generated LaTeX, build artefacts, PDFs and the input sources stay out: the release is
+        # rebuilt from the Markdown, which already carries everything taken from the sources.
         copy(self, "*", src=self.recipe_folder, dst=self.export_sources_folder,
-             excludes=[".git/*", ".git", "output/*", "tex/*", "__pycache__/*", "*.pyc",
+             excludes=[".git/*", ".git", "output/*", "tex/*", "sources/*", "__pycache__/*", "*.pyc",
                        "conanfile.py", "build/*", "CMakeUserPresets.json"])
         copy(self, "preamble.tex", src=os.path.join(self.recipe_folder, "tex"),
              dst=os.path.join(self.export_sources_folder, "tex"))

@@ -19,6 +19,9 @@ of both sides at the last sync, so the pipeline never silently overwrites edits:
                                    (or use --force in the direction you want)
 
 Commands
+    python pipeline.py ingest [--force]   extract the input documents in sources/ (PDF, DOCX, ...)
+                                          to text for Claude, list image-only pages, add a BibTeX
+                                          entry per document
     python pipeline.py status [--check]   sync state of every section (--check: exit 1 if
                                           LaTeX edits are not yet synced back to Markdown)
     python pipeline.py md2tex [--force]   Markdown -> LaTeX (skips hand-edited .tex)
@@ -36,7 +39,8 @@ Commands
 
 Requirements: Python 3.11+ (or 3.8+ with `pip install tomli`), pandoc 3.x, a TeX
 distribution (MiKTeX or TeX Live) with latex, bibtex and dvips, Ghostscript (ps2pdf),
-Inkscape 1.x and Pillow (`pip install pillow`) for figures, Conan 2 for releases.
+Inkscape 1.x and Pillow (`pip install pillow`) for figures, pypdf (`pip install pypdf`)
+for ingesting PDFs, Conan 2 for releases.
 Configuration: project.toml next to this script.
 """
 import argparse, base64, datetime, glob, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile
@@ -74,6 +78,10 @@ def load_config():
     paths.setdefault("content", ".")
     paths.setdefault("tex", "tex")
     paths.setdefault("output", "output")
+    srcs = cfg.setdefault("sources", {})
+    srcs.setdefault("folder", "sources")
+    srcs.setdefault("extract_to", "sources/_extracted")
+    srcs.setdefault("add_to_bibliography", True)
     figs.setdefault("folder", "figures")
     figs.setdefault("inkscape", "")
     figs.setdefault("dpi", 300)
@@ -170,7 +178,7 @@ def md_to_tex(md_text, md_rel, demote):
         args.append(f"--shift-heading-level-by={demote}")
     body = pandoc(args, md_text)
     # headings: drop pandoc's \texorpdfstring wrapper (preamble makes \src/\citep PDF-safe)
-    body = re.sub(r"^(\\(?:chapter|section|subsection|subsubsection)\*?)\{\\texorpdfstring\{(.*)\}\{[^{}]*\}\}[ \t]*$",
+    body = re.sub(r"^(\\(?:chapter|section|subsection|subsubsection)\*?)\{\\texorpdfstring\{(.*?)\}\{.*\}\}[ \t]*$",
                   r"\1{\2}", body, flags=re.M)
     body = body.replace(",height=\\textheight]", "]")          # pandoc image default; keepaspectratio is set in preamble
     return TEX_HEADER.format(md=md_rel) + "\n" + body.strip() + "\n"
@@ -220,7 +228,7 @@ def find_inkscape(cfg):
 
 def figure_sources(cfg):
     """All images anywhere in the content folder (outside tex/ and output/)."""
-    skip = (p_tex(cfg), p_out(cfg), os.path.join(ROOT, ".git"))
+    skip = (p_tex(cfg), p_out(cfg), os.path.join(ROOT, ".git"), os.path.join(ROOT, cfg["sources"]["folder"]))
     out = []
     for dirpath, dirs, files in os.walk(p_content(cfg)):
         if any(os.path.abspath(dirpath).startswith(os.path.abspath(s)) for s in skip):
@@ -333,6 +341,172 @@ def cmd_add_figure(cfg, a):
     write(target, text)
     print(f"  added   figure block to {a.into}")
     cmd_figures(cfg, argparse.Namespace(force=False))
+
+
+# ----------------------------------------------------------------- input sources -> text
+DOC_PANDOC = (".docx", ".odt", ".rtf", ".epub", ".html", ".htm", ".tex", ".rst", ".org")
+DOC_TEXT = (".md", ".txt", ".csv")
+DOC_IMAGE = RASTER_EXTS + (".svg",)
+
+
+def slug(s, n=40):
+    s = re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")
+    return s[:n].rstrip("_") or "source"
+
+
+def bib_escape(s):
+    return re.sub(r"([#&%$_])", r"\\\1", s.replace("\\", "/")).replace("{", "(").replace("}", ")")
+
+
+def extract_pdf(path):
+    """Return ([page texts], method, metadata dict)."""
+    try:
+        from pypdf import PdfReader
+        r = PdfReader(path)
+        pages = []
+        for pg in r.pages:
+            try:
+                pages.append(pg.extract_text() or "")
+            except Exception:
+                pages.append("")
+        meta = r.metadata or {}
+        info = {"title": (meta.get("/Title") or "").strip(), "author": (meta.get("/Author") or "").strip(),
+                "date": str(meta.get("/CreationDate") or "")}
+        return pages, "pypdf", info
+    except ImportError:
+        pass
+    if shutil.which("pdftotext"):
+        r = run(["pdftotext", "-layout", path, "-"])
+        return r.stdout.split("\f"), "pdftotext", {"title": "", "author": "", "date": ""}
+    sys.exit("Reading PDFs needs pypdf: pip install pypdf")
+
+
+def cmd_ingest(cfg, a):
+    sc = cfg["sources"]
+    src_dir, out_dir = os.path.join(ROOT, sc["folder"]), os.path.join(ROOT, sc["extract_to"])
+    if not os.path.isdir(src_dir):
+        os.makedirs(src_dir)
+        print(f"ingest: created {sc['folder']}/ - put the input documents (PDF, DOCX, notes, images) there.")
+        return
+    statef = os.path.join(out_dir, ".ingest.json")
+    state = json.load(open(statef, encoding="utf-8")) if os.path.exists(statef) else {}
+    files = []
+    for dirpath, dirs, fs in os.walk(src_dir):
+        if os.path.abspath(dirpath).startswith(os.path.abspath(out_dir)):
+            continue
+        dirs[:] = [d for d in dirs if not d.startswith((".", "_"))]
+        files += [os.path.join(dirpath, f) for f in fs if not f.startswith((".", "_")) and f != "README.md"]
+    bibp = bib_file(cfg) or (p_content(cfg, cfg["bibliography"]["file"]) if cfg.get("bibliography", {}).get("file") else None)
+    bibtext = read(bibp) if bibp and os.path.exists(bibp) else ""
+    keys = set(re.findall(r"@\w+\s*\{\s*([^,\s]+)\s*,", bibtext))
+    new_bib, rows, n = [], [], 0
+    for f in sorted(files):
+        rel = os.path.relpath(f, ROOT).replace(os.sep, "/")
+        stem = os.path.splitext(os.path.basename(f))[0]
+        ext = os.path.splitext(f)[1].lower()
+        h = hashlib.sha256(open(f, "rb").read()).hexdigest()
+        out = os.path.join(out_dir, slug(stem, 80) + ".md")
+        # citation key: existing entry pointing at this file, else a new one
+        m = re.search(r"@\w+\s*\{\s*([^,\s]+)\s*,[^@]*?file\s*=\s*\{" + re.escape(rel) + r"\}", bibtext)
+        key = m.group(1) if m else None
+        rec = state.get(rel, {})
+        info = rec.get("info", {})
+        if a.force or rec.get("sha") != h or (rec.get("extract") and not os.path.exists(out)):
+            pages, method, empty, sparse, kind = [], "", [], [], ""
+            if ext == ".pdf":
+                pages, method, info = extract_pdf(f)
+                kind = f"PDF, {len(pages)} pages"
+                empty = [i + 1 for i, p in enumerate(pages) if len(p.strip()) < 25]
+                sparse = [i + 1 for i, p in enumerate(pages) if 25 <= len(p.strip()) < 150]
+            elif ext in DOC_PANDOC:
+                pages, method, kind = [pandoc(["-f", {".htm": "html"}.get(ext, ext[1:]), "-t", "gfm", "--wrap=none", f], "")], "pandoc", ext[1:].upper()
+            elif ext in DOC_TEXT:
+                pages, method, kind = [read(f)], "copy", ext[1:].upper()
+            elif ext == ".pptx":
+                try:
+                    from pptx import Presentation
+                    prs = Presentation(f)
+                    pages = ["\n".join(sh.text_frame.text for sh in s.shapes if sh.has_text_frame) for s in prs.slides]
+                    method, kind = "python-pptx", f"PPTX, {len(pages)} slides"
+                    empty = [i + 1 for i, p in enumerate(pages) if len(p.strip()) < 25]
+                except ImportError:
+                    method, kind = "", "PPTX (pip install python-pptx to extract)"
+            elif ext in DOC_IMAGE:
+                method, kind = "", "image (view it directly)"
+            else:
+                method, kind = "", f"{ext or 'file'} (not extracted)"
+            chars = sum(len(p) for p in pages)
+            lines = [f"# {os.path.basename(f)}", "",
+                     f"- Source: `{rel}`", f"- Type: {kind}; {chars} characters of text ({method or 'none'})"]
+            if info.get("title"):
+                lines.append(f"- Document title: {info['title']}")
+            if empty:
+                lines.append(f"- Pages without a text layer (scans, slides as images): {compress(empty)} "
+                             "- read these pages from the original file")
+            if sparse:
+                lines.append(f"- Pages with very little text (probably figures or image slides): {compress(sparse)} "
+                             "- check the original for content in images")
+            lines.append("")
+            for i, p in enumerate(pages):
+                if len(pages) > 1:
+                    lines += [f"## {'Slide' if ext == '.pptx' else 'Page'} {i + 1}", ""]
+                lines += [p.strip() or "*(no text on this page)*", ""]
+            if pages:
+                write(out, "\n".join(lines) + "\n")
+            state[rel] = {"sha": h, "kind": kind, "chars": chars, "empty": empty, "sparse": sparse, "info": info,
+                          "extract": os.path.relpath(out, ROOT).replace(os.sep, "/") if pages else ""}
+            n += 1
+            print(f"  ingest  {rel}  ({kind})")
+        rec = state[rel]
+        if not key and sc["add_to_bibliography"] and bibp:
+            key = slug(stem, 30)
+            while key in keys:
+                key += "_"
+            keys.add(key)
+            title = rec.get("info", {}).get("title") or re.sub(r"[_]+", " ", stem)
+            if title.lower() in ("powerpoint presentation", "untitled", "microsoft word - " + stem.lower()):
+                title = re.sub(r"[_]+", " ", stem)
+            year = re.search(r"(19|20)\d\d", rec.get("info", {}).get("date", "") or "")
+            author = rec.get("info", {}).get("author", "")
+            new_bib.append("@misc{" + key + ",\n"
+                           + (f"  author       = {{{{{bib_escape(author)}}}}},\n" if author else "")
+                           + f"  title        = {{{bib_escape(title)}}},\n"
+                           + f"  howpublished = {{Input document}},\n"
+                           + f"  year         = {{{year.group(0) if year else 'n.d.'}}},\n"
+                           + f"  note         = {{Source file: {bib_escape(os.path.basename(f))}}},\n"
+                           + f"  file         = {{{rel}}}\n}}\n")
+        rows.append((rel, rec.get("kind", ""), rec.get("chars", 0), compress(rec.get("empty", [])), key or "",
+                     rec.get("extract", ""), compress(rec.get("sparse", []))))
+    for rel in list(state):
+        if rel not in {r[0] for r in rows}:
+            state.pop(rel)
+    if new_bib:
+        sep = "" if bibtext.endswith("\n\n") or not bibtext else "\n"
+        write(bibp, bibtext + sep + "% ---------------------------------------------------------------- added by pipeline.py ingest\n"
+              + "\n".join(new_bib))
+        print(f"  bib     {len(new_bib)} new entr{'y' if len(new_bib) == 1 else 'ies'} in {os.path.relpath(bibp, ROOT)}")
+    idx = ["# Input sources", "",
+           f"Generated by `python pipeline.py ingest` on {datetime.date.today().isoformat()}. "
+           "Read the extracted text files; for pages listed as having no text layer, look at the original file.", "",
+           "| Source | Type | Text chars | Pages without text | Pages with little text | Cite as | Extracted text |",
+           "|---|---|---|---|---|---|---|"]
+    idx += [f"| `{r[0]}` | {r[1]} | {r[2]} | {r[3] or '-'} | {r[6] or '-'} | {('[@' + r[4] + ']') if r[4] else '-'} | "
+            f"{('`' + r[5] + '`') if r[5] else '-'} |" for r in rows]
+    write(os.path.join(out_dir, "INDEX.md"), "\n".join(idx) + "\n")
+    write(statef, json.dumps(state, indent=2, sort_keys=True) + "\n")
+    print(f"ingest: {len(rows)} source(s), {n} (re)extracted -> {os.path.relpath(os.path.join(out_dir, 'INDEX.md'), ROOT)}")
+
+
+def compress(nums):
+    """[1,2,3,7,9,10] -> '1-3, 7, 9-10'"""
+    out, i = [], 0
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        out.append(str(nums[i]) if i == j else f"{nums[i]}-{nums[j]}")
+        i = j + 1
+    return ", ".join(out)
 
 
 # ----------------------------------------------------------------- main.tex
@@ -627,7 +801,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("status"); sp.add_argument("--check", action="store_true")
-    for c in ("md2tex", "tex2md", "figures"):
+    for c in ("md2tex", "tex2md", "figures", "ingest"):
         sp = sub.add_parser(c); sp.add_argument("--force", action="store_true")
     for c in ("pdf", "build"):
         sp = sub.add_parser(c); sp.add_argument("--final", action="store_true")
@@ -642,7 +816,7 @@ def main():
     cfg = load_config()
     {"status": cmd_status, "md2tex": cmd_md2tex, "tex2md": cmd_tex2md, "pdf": cmd_pdf,
      "build": cmd_build, "normalize": cmd_normalize, "figures": cmd_figures,
-     "add-figure": cmd_add_figure, "release": cmd_release}[a.cmd](cfg, a)
+     "add-figure": cmd_add_figure, "release": cmd_release, "ingest": cmd_ingest}[a.cmd](cfg, a)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,9 @@ tex/eps/
 tex/*
 !tex/preamble.tex
 
+# Text extracted from sources/ by `pipeline.py ingest` (regenerated)
+sources/_extracted/
+
 # PDFs are released as Conan packages (python pipeline.py release X.Y.Z)
 output/
 

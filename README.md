@@ -1,6 +1,6 @@
 # Report pipeline template: Markdown ⇄ LaTeX → PDF (classic LaTeX)
 
-A reusable setup for writing reports in Markdown, fine-tuning them in LaTeX, and publishing versioned PDF releases, with the Markdown kept as the version-controlled source.
+A reusable setup for writing reports from a folder of input documents. You draft and refine the report with Claude through prompts, fine-tune it in LaTeX, and publish versioned PDF releases. The Markdown is kept as the version-controlled source.
 
 The output is a standard LaTeX `report`:
 - Computer Modern roman type and a minimal cover page
@@ -8,6 +8,8 @@ The output is a standard LaTeX `report`:
 - BibTeX references and EPS figures
 
 ```
+  sources/*.pdf …  ──ingest──►  sources/_extracted/*.md  ──Claude + prompts──►  content/*.md
+
   content/*.md  ──md2tex──►  tex/sections/*.tex  ──pdf──►  output/<name>.pdf  ──release──►  Conan package
        ▲                            │
        └───────── tex2md ◄──────────┘   hand edits made in LaTeX flow back to Markdown
@@ -26,6 +28,8 @@ The output is a standard LaTeX `report`:
 | Ghostscript | `ps2pdf` (or `gswin64c`, used automatically). On MiKTeX, install [Ghostscript](https://ghostscript.com/releases/gsdnld.html) if `ps2pdf` is missing |
 | [Inkscape](https://inkscape.org) 1.x | Figures → EPS. Found on PATH or in `C:\Program Files\Inkscape\bin`; or set `[figures] inkscape` |
 | Pillow (`pip install pillow`) | Reading raster figures (WebP, PNG, JPEG, …) |
+| pypdf (`pip install pypdf`) | Extracting text from PDF sources (`ingest`) |
+| python-pptx (optional) | Extracting text from PPTX sources |
 | [Conan](https://conan.io) 2 (`pip install conan`) | Packaging releases |
 | git | Version control |
 | latexmk (optional) | latex/bibtex reruns if it runs (needs Perl on Windows). Otherwise a fixed latex–bibtex–latex–latex sequence is used |
@@ -34,19 +38,32 @@ The output is a standard LaTeX `report`:
 
 1. Copy this folder, rename it, and run `git init` in it.
 2. Run `git config core.hooksPath .githooks` to enable the pre-commit check.
-3. Edit `project.toml`: `[package]` name and version, `[document]` title, subtitle and author, `[[parts]]` list of Markdown files.
-4. Replace the example files in `content/` with your own, and the entries in `content/references.bib`.
-5. Run:
+3. Edit `project.toml`: `[package]` name and version, and `[document]` title, subtitle and author.
+4. Put the input documents into `sources/` (PDFs, Word files, notes, images).
+5. Delete the example chapters in `content/` and the example entries in `content/references.bib`.
+6. Ask Claude for a first draft with `prompts/01_initial_draft.md`. Claude reads `CLAUDE.md`, runs `ingest`, writes the chapters, lists them in `[[parts]]` and builds the PDF.
+7. Refine with prompts (`prompts/02_refine.md` has examples) or by editing yourself:
 
 ```
-python pipeline.py normalize    # once: puts new Markdown into canonical form, generates LaTeX
+python pipeline.py ingest       # sources/ -> extracted text + BibTeX entries
+python pipeline.py normalize    # once, for Markdown you wrote by hand: canonical form, generates LaTeX
 python pipeline.py build        # LaTeX -> figures -> PDF in output/
 ```
+
+## Input sources and prompting
+
+- **`sources/`** holds the documents the report is based on: PDF, DOCX, ODT, RTF, HTML, MD/TXT, PPTX and images, in subfolders if you like. They are versioned in git and never changed by the pipeline.
+- **`python pipeline.py ingest`** extracts the text of each document, page by page, to `sources/_extracted/<name>.md`, and writes an index in `sources/_extracted/INDEX.md`. Only new or changed files are extracted again; `--force` redoes all of them.
+  - The index flags pages *without text* and pages *with little text*: slides, scans and figures whose content is in images. Claude is told to look at those pages in the original.
+  - Each new document gets a BibTeX entry (`@misc` with a `file` field), so the report can cite it as `[@key]`. The key is shown in the index.
+- **`CLAUDE.md`** tells Claude how to work on the report: read the sources, edit only the Markdown, cite everything, mark gaps as TODOs, never overwrite your LaTeX edits, build and report back. Claude Code reads it automatically; in other tools, point Claude to it.
+- **`prompts/`** holds a first-draft prompt and short refinement prompts.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
+| `python pipeline.py ingest` | Extracts the input documents in `sources/` to text, flags image-only pages, and adds BibTeX entries |
 | `python pipeline.py status` | Shows each section as `in-sync`, `md-changed`, `tex-changed` or `conflict` |
 | `python pipeline.py md2tex` | Regenerates `.tex` for sections whose `.md` changed. Never overwrites a hand-edited `.tex` |
 | `python pipeline.py tex2md` | Writes hand edits made in `.tex` back to the `.md` files |
@@ -148,7 +165,10 @@ Don't type numbers into headings: LaTeX numbers chapters, sections and subsectio
 
 | File | Owner | Edit? |
 |---|---|---|
-| `project.toml` | you | Metadata, version, section order, bibliography and figure settings |
+| `project.toml` | you | Metadata, version, section order, sources, bibliography and figure settings |
+| `sources/` | you | Input documents (versioned, never modified) |
+| `sources/_extracted/` | pipeline | Extracted text and `INDEX.md` (regenerated, not versioned) |
+| `CLAUDE.md`, `prompts/` | you | Instructions and prompts for working on the report with Claude |
 | `content/**/*.md` | you | Source text (versioned) |
 | `content/references.bib` | you | BibTeX database (versioned) |
 | `content/figures/` | you | Source images (versioned) |

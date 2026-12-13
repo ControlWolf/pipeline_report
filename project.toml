@@ -20,6 +20,11 @@ content = "content"                  # root of the Markdown sources (images are 
 tex     = "tex"                      # generated + hand-editable LaTeX
 output  = "output"                   # finished PDFs
 
+[sources]                            # input documents: the initial context for the report
+folder              = "sources"      # PDF, DOCX, ODT, RTF, HTML, MD/TXT, PPTX, images
+extract_to          = "sources/_extracted"   # text extracted by `pipeline.py ingest` (not versioned)
+add_to_bibliography = true           # give every new source a BibTeX entry, so it can be cited
+
 [bibliography]
 file     = "references.bib"          # BibTeX database, relative to the content root
 style    = "unsrtnat"                # natbib style: unsrtnat (order of citation), plainnat (alphabetical), abbrvnat
