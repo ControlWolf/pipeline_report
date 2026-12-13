@@ -7,16 +7,64 @@ The output is a standard LaTeX `report`:
 - Table of contents, numbered chapters and sections, lettered appendices
 - BibTeX references and EPS figures
 
-```
-  sources/*.pdf …  ──ingest──►  sources/_extracted/*.md  ──Claude + prompts──►  content/*.md
+## Workflow
 
-  content/*.md  ──md2tex──►  tex/sections/*.tex  ──pdf──►  output/<name>.pdf  ──release──►  Conan package
-       ▲                            │
-       └───────── tex2md ◄──────────┘   hand edits made in LaTeX flow back to Markdown
+```mermaid
+flowchart TB
+    YOU(["Author"])
 
-  pdf:      latex → bibtex → latex → .dvi → dvips → .ps → ps2pdf → .pdf
-  figures:  PNG / JPEG / WebP / GIF / TIFF / BMP / SVG / PDF ──Inkscape──► EPS
+    subgraph S1["1 · Input"]
+        SRC["<b>sources/</b><br/>PDF · DOCX · PPTX · notes · images"]
+        ING["<b>ingest</b><br/>text extraction"]
+        EXT["<b>sources/_extracted/</b><br/>page text + INDEX.md"]
+    end
+
+    subgraph S2["2 · Write"]
+        CL["<b>Claude</b><br/>CLAUDE.md + prompts/"]
+        MD["<b>content/*.md</b><br/>source of truth"]
+        BIB["<b>references.bib</b><br/>BibTeX"]
+        FIG["<b>content/figures/</b><br/>PNG · JPEG · WebP · SVG"]
+    end
+
+    subgraph S3["3 · Typeset"]
+        M2T["<b>md2tex</b><br/>pandoc + Lua filter"]
+        SEC["<b>tex/sections/*.tex</b><br/>hand-editable"]
+        T2M["<b>tex2md</b><br/>sync back"]
+        INK["<b>Inkscape</b>"]
+        EPS["<b>tex/eps/*.eps</b>"]
+        BLD["<b>pdf</b><br/>latex → bibtex → latex<br/>→ dvips → ps2pdf"]
+        PDF["<b>output/*.pdf</b><br/>draft · final"]
+    end
+
+    subgraph S4["4 · Version and release"]
+        GIT["<b>git commit</b><br/>pre-commit: sync check"]
+        GH["<b>GitHub</b>"]
+        REL["<b>release X.Y.Z</b><br/>tag vX.Y.Z"]
+        CON["<b>Conan package</b><br/>doc/name-X.Y.Z.pdf"]
+        REM["<b>Conan remote</b>"]
+    end
+
+    SRC --> ING --> EXT --> CL
+    ING -. "new entries" .-> BIB
+    YOU -- "prompts" --> CL
+    CL --> MD
+    YOU -- "edits" --> MD
+    YOU -- "edits" --> SEC
+    MD --> M2T --> SEC
+    SEC --> T2M --> MD
+    FIG --> INK --> EPS --> BLD
+    SEC --> BLD
+    BIB --> BLD
+    BLD --> PDF
+    MD --> GIT
+    GIT --> GH
+    GIT --> REL --> CON --> REM
 ```
+
+1. **Input:** the documents in `sources/` are extracted to text (`ingest`), and each one gets a BibTeX entry.
+2. **Write:** Claude drafts and refines the Markdown from the sources and your prompts (rules in `CLAUDE.md`); you can also edit it yourself.
+3. **Typeset:** the Markdown is converted to LaTeX (`md2tex`). You may edit the LaTeX directly; `tex2md` brings those edits back into the Markdown. Figures go to EPS via Inkscape, and the classic route latex → bibtex → dvips → ps2pdf produces the PDF.
+4. **Version and release:** git versions the sources and Markdown; a commit is refused while LaTeX edits are unsynced. `release X.Y.Z` tags the version and packages the final PDF with Conan.
 
 ## Requirements
 
